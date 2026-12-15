@@ -1,0 +1,15 @@
+# Builds an installable Android test app (.apk) every time code is pushed to main.
+# Open expo.dev → Builds to download it, or scan the QR code with your Android phone.
+name: Android preview build
+
+on:
+  push:
+    branches: ['main']
+
+jobs:
+  build_android:
+    name: Build Android (preview .apk)
+    type: build
+    params:
+      platform: android
+      profile: preview

@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "MLUE",
+    "slug": "mluemuse",
+    "owner": "mluemuses-team",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "backgroundColor": "#F4F6FC",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.mluemuse.mlue",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.mluemuse.mlue",
+      "adaptiveIcon": {
+        "backgroundColor": "#F4F6FC",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-font",
+      [
+        "react-native-audio-api",
+        {
+          "iosBackgroundMode": true,
+          "iosMicrophonePermission": "MLUE listens to your instrument to show your pitch and score your intonation. Audio never leaves your device.",
+          "androidPermissions": [
+            "android.permission.RECORD_AUDIO",
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+          ],
+          "androidForegroundService": true,
+          "androidFSTypes": ["mediaPlayback"]
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "951c1efc-9eed-4e01-8785-b416690fd63f"
+      }
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    }
+  }
+}
