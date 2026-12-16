@@ -3,6 +3,7 @@
  * never to the library directly, so the engine can be swapped later.
  */
 import { AudioContext, GainNode, PeriodicWave } from 'react-native-audio-api';
+import { configureAudioSession } from './session';
 
 let context: AudioContext | null = null;
 let stringWave: PeriodicWave | null = null;
@@ -10,6 +11,7 @@ let output: GainNode | null = null;
 
 export async function getAudioContext(): Promise<AudioContext> {
   if (!context) {
+    configureAudioSession();
     context = new AudioContext();
     output = context.createGain();
     output.gain.value = 0.25;

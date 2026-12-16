@@ -3,7 +3,7 @@ import { Tinos_400Regular } from '@expo-google-fonts/tinos';
 import { StatusBar } from 'expo-status-bar';
 import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { SoundTestScreen } from './src/ui/SoundTestScreen';
+import { PracticeScreen } from './src/ui/PracticeScreen';
 import { color } from './src/ui/theme/tokens';
 
 export default function App() {
@@ -12,7 +12,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar style="dark" />
-      <SoundTestScreen />
+      <PracticeScreen />
     </SafeAreaProvider>
   );
 }

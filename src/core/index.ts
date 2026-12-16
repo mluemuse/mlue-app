@@ -3,3 +3,5 @@ export * from './scales';
 export * from './targets';
 export * from './scoring';
 export * from './yin';
+export * from './pitchTracker';
+export * from './bowSteadiness';
