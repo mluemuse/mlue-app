@@ -15,7 +15,13 @@ import {
   Instrument,
   maxOctaves,
   NoteSource,
+  PitchFrame,
   planPractice,
+  scoreRun,
+  summarize,
+  TimedStep,
+  TOLERANCE_LEVELS,
+  ToleranceLevel,
   PracticeStep,
   ReferenceMode,
   ScaleName,
@@ -23,12 +29,16 @@ import {
   spellChromatic,
   supportsHarmony,
 } from '../core';
+import { ChallengeRecord, latestChallenge, PracticeLog } from '../data/log';
+import { appendChallenge, loadLog } from '../data/store';
 import { Card } from './components/Card';
 import { Chip } from './components/Chip';
 import { KeyScaleSheet } from './components/KeyScaleSheet';
 import { MetronomeCard, TEMPO_MARKS } from './components/MetronomeCard';
 import { AppMode, ModeSwitch } from './components/ModeSwitch';
 import { PickerSheet } from './components/PickerSheet';
+import { ResultCard } from './components/ResultCard';
+import { ScoreBadge } from './components/ScoreBadge';
 import { ScaleCard } from './components/ScaleCard';
 import { TunerCard } from './components/TunerCard';
 import { useTuner } from './hooks/useTuner';
@@ -37,6 +47,12 @@ import { color, type } from './theme/tokens';
 const INSTRUMENTS = Object.keys(INSTRUMENT_RANGES) as Instrument[];
 const A_OPTIONS = Array.from({ length: 21 }, (_, i) => 430 + i);
 const TUNER_TOLERANCE_CENTS = 4;
+/**
+ * Mic frames arrive a little after the sound was made (analysis window + input latency).
+ * Subtracted from the arrival time so frames line up with the notes. To be calibrated on devices (Phase 3).
+ */
+const INPUT_LAG_SEC = 0.1;
+const LEVEL_NAME: Record<ToleranceLevel, string> = { beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Advanced', pro: 'Pro' };
 const MODE_LABEL: Record<ReferenceMode, string> = { unison: 'Unison', drone: 'Drone', 'harmony-third': '3rd above', 'harmony-fifth': '5th above' };
 const TIME_SIGNATURES = ['2/4', '3/4', '4/4', '5/4', '6/8', '7/8'];
 const SUBDIVISIONS = [
@@ -46,7 +62,7 @@ const SUBDIVISIONS = [
   { value: 4, label: '♬', name: '♬ sixteenth' },
 ];
 
-type Sheet = 'instrument' | 'reference' | 'scale' | 'octaves' | 'mode' | 'ts' | 'sub' | 'tempo' | 'single' | { cell: number } | null;
+type Sheet = 'instrument' | 'reference' | 'scale' | 'octaves' | 'mode' | 'ts' | 'sub' | 'tempo' | 'single' | 'level' | { cell: number } | null;
 
 export function PracticeScreen() {
   const insets = useSafeAreaInsets();
@@ -69,13 +85,30 @@ export function PracticeScreen() {
   const [step, setStep] = useState<PracticeStep | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
   const [error, setError] = useState<string | null>(null);
+  const [level, setLevel] = useState<ToleranceLevel>('intermediate');
+  const [liveScore, setLiveScore] = useState<number | null>(null);
+  const [lastResult, setLastResult] = useState<ChallengeRecord | null>(null);
+  const [log, setLog] = useState<PracticeLog | null>(null);
+  const frames = useRef<PitchFrame[]>([]);
+  const timed = useRef<TimedStep[]>([]);
   const player = useRef<PracticePlayerHandle | null>(null);
   /** Bumped on every start/stop so a start that resolves late can tell it is stale. */
   const generation = useRef(0);
   const isStarting = useRef(false);
   const micAutoStarted = useRef(false);
+  /** True between the last note and the saved result, so a quick Play/Retry can't drop the result. */
+  const isFinishing = useRef(false);
   const taps = useRef<number[]>([]);
   const tuner = useTuner(instrument, referenceAHz);
+  const isChallenge = appMode === 'challenge';
+  const toleranceCents = TOLERANCE_LEVELS[level];
+  useEffect(() => {
+    void loadLog().then((l) => {
+      if (!l) return;
+      setLog(l);
+      setLastResult((cur) => cur ?? latestChallenge(l));
+    });
+  }, []);
   const bpmRef = useRef(bpm);
   bpmRef.current = bpm;
   const beatsPerBar = Number(timeSignature.split('/')[0]);
@@ -97,7 +130,7 @@ export function PracticeScreen() {
     setOctaves((n) => Math.max(1, Math.min(n, maxOctaves(instrument, musicalKey) || 1)));
   }, [instrument, musicalKey]);
 
-  const { setTarget, start: startMicTuner, stop: stopMicTuner } = tuner;
+  const { setTarget, start: startMicTuner, stop: stopMicTuner, setFrameSink } = tuner;
   const stopPlayer = useCallback(
     (keepMic = false) => {
       generation.current++;
@@ -108,12 +141,28 @@ export function PracticeScreen() {
       setBeat(-1);
       setStep(null);
       setTarget(null);
+      setFrameSink(null);
       if (!keepMic && micAutoStarted.current) {
         micAutoStarted.current = false;
         void stopMicTuner();
       }
     },
-    [setTarget, stopMicTuner],
+    [setTarget, setFrameSink, stopMicTuner],
+  );
+
+  /** Score the finished Challenge, save it, and show the result. */
+  const finishChallenge = useCallback(
+    (meta: Omit<ChallengeRecord, 'createdAt' | 'score' | 'averageAbsCents' | 'notes'>, isUpDown: boolean) => {
+      const notes = scoreRun(timed.current, frames.current, meta.toleranceCents, isUpDown);
+      const summary = summarize(notes);
+      const record: ChallengeRecord = { ...meta, bpm: bpmRef.current, createdAt: Date.now(), score: summary.score, averageAbsCents: summary.averageAbsCents, notes };
+      setLastResult(record);
+      setLiveScore(summary.score);
+      appendChallenge(record)
+        .then(setLog)
+        .catch(() => setError('Could not save this result on the phone.'));
+    },
+    [],
   );
 
   const startPlayer = useCallback(async () => {
@@ -126,20 +175,62 @@ export function PracticeScreen() {
         micAutoStarted.current = true;
         void startMicTuner();
       }
+      const challenge = isChallenge;
+      frames.current = [];
+      timed.current = [];
+      if (challenge) {
+        setLiveScore(null);
+        setFrameSink((freqHz) => {
+          const h = player.current;
+          if (h) frames.current.push({ atSec: h.nowSec() - INPUT_LAG_SEC, freqHz });
+        });
+      }
+      const meta = {
+        instrument,
+        source: source === 'custom' ? ('custom' as const) : ('scale' as const),
+        musicalKey,
+        scale,
+        octaves: effectiveOctaves,
+        mode: plan.mode,
+        referenceAHz,
+        toleranceCents,
+        bpm: bpmRef.current,
+      };
       const handle = await startPracticePlayer({
         bpm,
         beatsPerBar,
         subdivision,
         steps: plan.steps,
         sustainHz: plan.sustainHz,
-        shouldLoop: true,
+        shouldLoop: !challenge,
         countInBars: plan.steps.length ? 1 : 0,
         onBeat: setBeat,
-        onStep: (s) => {
+        onStep: (s, startSec, endSec) => {
           if (generation.current !== id) return;
           setStep(s);
           setTarget(s && s.targetHz && s.label ? { targetHz: s.targetHz, label: s.label } : null);
+          if (challenge && s) {
+            // Live score from the notes already finished.
+            const done = timed.current;
+            if (done.length) setLiveScore(summarize(scoreRun(done, frames.current, toleranceCents, false)).score);
+            timed.current = [...done, { step: s, startSec, endSec }];
+          }
         },
+        // In Unison the reference is the exact target; muting it stops the mic from scoring the speaker.
+        isReferenceMuted: challenge && plan.mode === 'unison',
+        onFinish: challenge
+          ? () => {
+              if (generation.current !== id) return;
+              isFinishing.current = true;
+              // Wait for the last note's frames (input lag) before scoring.
+              setTimeout(() => {
+                isFinishing.current = false;
+                if (generation.current !== id) return;
+                finishChallenge(meta, source === 'scale' && direction === 'up-down');
+                stopPlayer();
+              }, (INPUT_LAG_SEC + 0.25) * 1000);
+            }
+          : undefined,
       });
       if (generation.current !== id) {
         handle.stop(); // stopped, restarted or unmounted while starting
@@ -156,7 +247,7 @@ export function PracticeScreen() {
     }
     // bpm is read through bpmRef; tuner.isListening only decides whether to auto-start the mic.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [plan, beatsPerBar, subdivision, setTarget, startMicTuner, stopPlayer]);
+  }, [plan, beatsPerBar, subdivision, setTarget, setFrameSink, startMicTuner, stopPlayer, isChallenge, toleranceCents, finishChallenge, instrument, source, musicalKey, scale, effectiveOctaves, referenceAHz, direction]);
 
   // Restart with the new settings if they change while playing (BPM changes are live).
   const restartKey = `${JSON.stringify(plan)}|${beatsPerBar}|${subdivision}`;
@@ -165,10 +256,14 @@ export function PracticeScreen() {
     if (lastKey.current === restartKey) return;
     lastKey.current = restartKey;
     if (player.current || isStarting.current) {
+      if (isChallenge) {
+        stopPlayer(); // changing settings mid-challenge cancels the run
+        return;
+      }
       stopPlayer(true);
       void startPlayer();
     }
-  }, [restartKey, startPlayer, stopPlayer]);
+  }, [restartKey, startPlayer, stopPlayer, isChallenge]);
   useEffect(() => player.current?.setBpm(bpm), [bpm]);
   useEffect(
     () => () => {
@@ -178,7 +273,15 @@ export function PracticeScreen() {
     [],
   );
 
-  const handlePlayPress = () => (player.current || isStarting.current ? stopPlayer() : void startPlayer());
+  const handlePlayPress = () => {
+    if (isFinishing.current) return; // result is being scored
+    if (player.current || isStarting.current) return stopPlayer();
+    if (isChallenge && (source === 'single' || source === 'none' || plan.steps.length === 0 || plan.steps.every((s) => s.isRest))) {
+      setError('Choose Scale or Custom Notes to start a challenge.');
+      return;
+    }
+    void startPlayer();
+  };
   const handleTapPress = () => {
     const now = Date.now();
     taps.current = [...taps.current.filter((t) => now - t < 2500), now];
@@ -208,10 +311,16 @@ export function PracticeScreen() {
         <View style={styles.top}>
           <Chip variant="header" label={instrument} onPress={() => setSheet('instrument')} testID="practice-instrument-chip" />
           <Chip variant="header" label={`${referenceAHz} hz`} onPress={() => setSheet('reference')} testID="practice-reference-chip" />
+          {isChallenge && (
+            <View style={styles.badge} pointerEvents="none">
+              <ScoreBadge score={liveScore} testID="challenge-score-badge" />
+            </View>
+          )}
         </View>
 
-        {appMode === 'practice' ? (
+        {appMode !== 'history' ? (
           <>
+            {isChallenge && !isPlaying && lastResult && <ResultCard record={lastResult} onRetry={handlePlayPress} />}
             <TunerCard
               isListening={tuner.isListening}
               isSounding={tuner.isSounding}
@@ -219,7 +328,7 @@ export function PracticeScreen() {
               steadiness={tuner.steadiness}
               levels={tuner.levels}
               frame={tuner.frame}
-              toleranceCents={TUNER_TOLERANCE_CENTS}
+              toleranceCents={isChallenge ? Math.max(1, toleranceCents) : TUNER_TOLERANCE_CENTS}
               error={tuner.error}
               targetLabel={isPlaying ? (step?.isRest ? null : step?.label ?? null) : null}
               onStart={tuner.start}
@@ -234,6 +343,11 @@ export function PracticeScreen() {
               singleNote={spellChromatic(singleMidi, musicalKey)}
               playingIndex={isPlaying && step ? step.index : -1}
               warning={fitWarning}
+              right={
+                isChallenge ? (
+                  <Chip label={`${LEVEL_NAME[level]} (±${toleranceCents} ¢)  v`} isSelected onPress={() => setSheet('level')} testID="challenge-level-chip" />
+                ) : undefined
+              }
               onScalePress={() => setSheet('scale')}
               onOctavesPress={() => setSheet('octaves')}
               onModePress={() => setSheet('mode')}
@@ -258,16 +372,31 @@ export function PracticeScreen() {
               onTapPress={handleTapPress}
               onPlayPress={handlePlayPress}
             />
+            {isChallenge && plan.mode !== 'unison' && (
+              <Text style={[type.label, { color: color.text.muted, marginBottom: 8 }]} testID="challenge-headphones-hint">
+                Tip: use headphones for {plan.mode === 'drone' ? 'Drone' : 'harmony'} challenges, so the mic hears only you.
+              </Text>
+            )}
+            {isChallenge && plan.mode === 'unison' && (
+              <Text style={[type.label, { color: color.text.muted, marginBottom: 8 }]} testID="challenge-unison-hint">
+                In a Unison challenge only the click plays — the reference note is muted so the mic scores you.
+              </Text>
+            )}
             {error && <Text style={[type.label, { color: color.status.sharp }]} testID="practice-error">{error}</Text>}
           </>
         ) : (
-          <Card title={appMode === 'challenge' ? 'Challenge Mode' : 'Score History'} testID={`${appMode}-coming-soon`}>
-            <Text style={[type.body, { color: color.text.muted, marginTop: 8 }]}>
-              {appMode === 'challenge'
-                ? 'Coming in the next update: play the scale once and get a live score.'
-                : 'Coming soon: your scores, practice time, streak and progress by note.'}
+          <>
+            {lastResult ? (
+              <ResultCard record={lastResult} />
+            ) : (
+              <Card title="Score History" testID="history-empty">
+                <Text style={[type.body, { color: color.text.muted, marginTop: 8 }]}>No challenge yet — switch to Challenge Mode and press play.</Text>
+              </Card>
+            )}
+            <Text style={[type.label, { color: color.text.muted, textAlign: 'center', marginTop: 8 }]} testID="history-coming-soon">
+              Practice time, streak and charts are coming in the next update.
             </Text>
-          </Card>
+          </>
         )}
       </ScrollView>
 
@@ -275,10 +404,9 @@ export function PracticeScreen() {
         mode={appMode}
         bottomInset={insets.bottom}
         onChange={(m) => {
-          if (m !== 'practice') {
-            stopPlayer();
-            void stopMicTuner();
-          }
+          stopPlayer();
+          if (m === 'history') void stopMicTuner();
+          setError(null);
           setAppMode(m);
         }}
       />
@@ -306,6 +434,16 @@ export function PracticeScreen() {
         onClose={() => setSheet(null)}
         onSubmit={setOctaves}
         testID="scale-octaves-sheet"
+      />
+      <PickerSheet
+        visible={sheet === 'level'}
+        title="Level"
+        options={(Object.keys(TOLERANCE_LEVELS) as ToleranceLevel[]).map((l) => ({ value: l, label: `${LEVEL_NAME[l]} ±${TOLERANCE_LEVELS[l]} ¢` }))}
+        selected={level}
+        columns={2}
+        onClose={() => setSheet(null)}
+        onSubmit={setLevel}
+        testID="challenge-level-sheet"
       />
       <PickerSheet visible={sheet === 'mode'} title="Reference sound" options={modeOptions.map((m) => ({ value: m, label: MODE_LABEL[m] }))} selected={mode} columns={2} onClose={() => setSheet(null)} onSubmit={setMode} testID="scale-mode-sheet" />
       <PickerSheet visible={sheet === 'ts'} title="Time signature" options={TIME_SIGNATURES.map((t) => ({ value: t, label: t }))} selected={timeSignature} columns={3} onClose={() => setSheet(null)} onSubmit={setTimeSignature} testID="metronome-time-signature-sheet" />
@@ -345,5 +483,6 @@ export function PracticeScreen() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: color.surface.page },
-  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  top: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, minHeight: 44 },
+  badge: { position: 'absolute', left: 0, right: 0, top: -6, alignItems: 'center', zIndex: 2 },
 });

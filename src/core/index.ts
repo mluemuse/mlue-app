@@ -6,3 +6,4 @@ export * from './yin';
 export * from './pitchTracker';
 export * from './bowSteadiness';
 export * from './practice';
+export * from './challenge';

@@ -54,6 +54,8 @@ export function useTuner(instrument: Instrument, referenceAHz: number) {
   const lastHeard = useRef(0);
   const pending = useRef<TunerReading | null>(null);
   const target = useRef<TunerTarget | null>(null);
+  /** Optional listener for every detected pitch (Challenge scoring). */
+  const frameSink = useRef<((freqHz: number) => void) | null>(null);
 
   // A new instrument means a new search range.
   useEffect(() => {
@@ -74,6 +76,7 @@ export function useTuner(instrument: Instrument, referenceAHz: number) {
     levels.current.push({ atSec: now / 1000, levelDb: r.levelDb });
     while (levels.current.length && levels.current[0].atSec < now / 1000 - HISTORY_SEC) levels.current.shift();
     if (r.freqHz) {
+      frameSink.current?.(r.freqHz);
       const t = target.current;
       if (t) {
         const cents = foldCents(centsBetween(r.freqHz, t.targetHz));
@@ -147,5 +150,10 @@ export function useTuner(instrument: Instrument, referenceAHz: number) {
     target.current = next;
   }, []);
 
-  return { isListening, isSounding, reading, steadiness, error, levels, frame, start, stop, setTarget };
+  /** Receive every detected pitch as it arrives (null to stop). */
+  const setFrameSink = useCallback((sink: ((freqHz: number) => void) | null) => {
+    frameSink.current = sink;
+  }, []);
+
+  return { isListening, isSounding, reading, steadiness, error, levels, frame, start, stop, setTarget, setFrameSink };
 }
