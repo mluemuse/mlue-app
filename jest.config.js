@@ -2,5 +2,6 @@
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
-  roots: ['<rootDir>/src/core'],
+  roots: ['<rootDir>/src/core', '<rootDir>/src/data'],
+  testPathIgnorePatterns: ['store'],
 };

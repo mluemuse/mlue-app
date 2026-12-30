@@ -29,8 +29,10 @@ import {
   spellChromatic,
   supportsHarmony,
 } from '../core';
-import { ChallengeRecord, latestChallenge, PracticeLog } from '../data/log';
-import { appendChallenge, loadLog } from '../data/store';
+import { ChallengeRecord, latestChallenge, PracticeLog, practiceDate } from '../data/log';
+import { defaultProfile, Profile } from '../data/profile';
+import { addPracticeSeconds, appendChallenge, loadLog, loadProfile, saveProfile } from '../data/store';
+import { HistoryScreen } from './HistoryScreen';
 import { Card } from './components/Card';
 import { Chip } from './components/Chip';
 import { KeyScaleSheet } from './components/KeyScaleSheet';
@@ -89,6 +91,7 @@ export function PracticeScreen() {
   const [liveScore, setLiveScore] = useState<number | null>(null);
   const [lastResult, setLastResult] = useState<ChallengeRecord | null>(null);
   const [log, setLog] = useState<PracticeLog | null>(null);
+  const [profile, setProfile] = useState<Profile>(defaultProfile);
   const frames = useRef<PitchFrame[]>([]);
   const timed = useRef<TimedStep[]>([]);
   const player = useRef<PracticePlayerHandle | null>(null);
@@ -108,6 +111,31 @@ export function PracticeScreen() {
       setLog(l);
       setLastResult((cur) => cur ?? latestChallenge(l));
     });
+    void loadProfile().then(setProfile);
+  }, []);
+
+  // Practice time: seconds in which the mic heard the instrument, saved every 15 s.
+  // While reference tones or a drone play, the mic would also hear the speaker, so only count
+  // when nothing audible is playing (or in a Unison challenge, where the reference is muted).
+  const sounding = useRef(false);
+
+  const unsaved = useRef(0);
+  useEffect(() => {
+    const flush = () => {
+      const sec = Math.round(unsaved.current);
+      if (sec <= 0) return;
+      unsaved.current -= sec;
+      addPracticeSeconds(practiceDate(), sec).then(setLog).catch(() => undefined);
+    };
+    const tick = setInterval(() => {
+      if (sounding.current) unsaved.current += 1;
+    }, 1000);
+    const save = setInterval(flush, 15000);
+    return () => {
+      clearInterval(tick);
+      clearInterval(save);
+      flush();
+    };
   }, []);
   const bpmRef = useRef(bpm);
   bpmRef.current = bpm;
@@ -121,6 +149,8 @@ export function PracticeScreen() {
     [source, instrument, referenceAHz, musicalKey, scale, effectiveOctaves, direction, mode, customNotes, singleMidi],
   );
   const fitWarning = source === 'scale' && octaveLimit === 0 ? `${musicalKey} doesn't fit the ${instrument.toLowerCase()} range.` : null;
+  const referenceAudible = isPlaying && !(isChallenge && plan.mode === 'unison') && (plan.steps.length > 0 || plan.sustainHz != null);
+  sounding.current = tuner.isListening && tuner.isSounding && !referenceAudible;
 
   // Keep notes inside the instrument's range when it changes.
   useEffect(() => {
@@ -385,18 +415,16 @@ export function PracticeScreen() {
             {error && <Text style={[type.label, { color: color.status.sharp }]} testID="practice-error">{error}</Text>}
           </>
         ) : (
-          <>
-            {lastResult ? (
-              <ResultCard record={lastResult} />
-            ) : (
-              <Card title="Score History" testID="history-empty">
-                <Text style={[type.body, { color: color.text.muted, marginTop: 8 }]}>No challenge yet — switch to Challenge Mode and press play.</Text>
-              </Card>
-            )}
-            <Text style={[type.label, { color: color.text.muted, textAlign: 'center', marginTop: 8 }]} testID="history-coming-soon">
-              Practice time, streak and charts are coming in the next update.
-            </Text>
-          </>
+          <HistoryScreen
+            log={log}
+            latest={lastResult}
+            instrument={instrument}
+            profile={profile}
+            onProfileChange={(p) => {
+              setProfile(p);
+              void saveProfile(p);
+            }}
+          />
         )}
       </ScrollView>
 
