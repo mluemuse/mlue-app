@@ -31,7 +31,27 @@ function getStringWave(ctx: AudioContext): PeriodicWave {
 }
 
 /** Play a reference tone at `freqHz`, starting at `startSec` on the audio clock (default: now). */
-export async function playTone(freqHz: number, durationSec: number, startSec?: number): Promise<void> {
+/** A cancel function: fades the sound out now (or at `atSec`) and stops it. */
+export type Cancel = (atSec?: number) => void;
+
+function makeCancel(ctx: AudioContext, env: GainNode, stopNode: { stop: (when?: number) => void }): Cancel {
+  let done = false;
+  return (atSec?: number) => {
+    if (done) return;
+    done = true;
+    const t = Math.max(atSec ?? ctx.currentTime, ctx.currentTime);
+    env.gain.cancelScheduledValues(t);
+    env.gain.setValueAtTime(env.gain.value, t);
+    env.gain.linearRampToValueAtTime(0, t + 0.03);
+    try {
+      stopNode.stop(t + 0.05);
+    } catch {
+      // already stopped
+    }
+  };
+}
+
+export async function playTone(freqHz: number, durationSec: number, startSec?: number): Promise<Cancel> {
   const ctx = await getAudioContext();
   const t0 = startSec ?? ctx.currentTime + 0.02;
   const osc = ctx.createOscillator();
@@ -46,12 +66,13 @@ export async function playTone(freqHz: number, durationSec: number, startSec?: n
   env.connect(output!);
   osc.start(t0);
   osc.stop(t0 + durationSec + 0.02);
+  return makeCancel(ctx, env, osc);
 }
 
 /** Accent level: 2 = downbeat, 1 = beat, 0 = subdivision. */
 export type ClickLevel = 0 | 1 | 2;
 
-export async function playClick(level: ClickLevel, startSec?: number): Promise<void> {
+export async function playClick(level: ClickLevel, startSec?: number): Promise<Cancel> {
   const ctx = await getAudioContext();
   const t = startSec ?? ctx.currentTime + 0.02;
   const osc = ctx.createOscillator();
@@ -66,4 +87,30 @@ export async function playClick(level: ClickLevel, startSec?: number): Promise<v
   env.connect(output!);
   osc.start(t);
   osc.stop(t + 0.05);
+  return makeCancel(ctx, env, osc);
+}
+
+/** Start a continuous tone (drone or single pitch). Returns a function that fades it out. */
+export async function startSustain(freqHz: number, startSec?: number): Promise<(atSec?: number) => void> {
+  const ctx = await getAudioContext();
+  const t0 = startSec ?? ctx.currentTime + 0.02;
+  const osc = ctx.createOscillator();
+  const env = ctx.createGain();
+  osc.setPeriodicWave(getStringWave(ctx));
+  osc.frequency.value = freqHz;
+  env.gain.setValueAtTime(0, t0);
+  env.gain.linearRampToValueAtTime(0.8, t0 + 0.08);
+  osc.connect(env);
+  env.connect(output!);
+  osc.start(t0);
+  let stopped = false;
+  return (atSec?: number) => {
+    if (stopped) return;
+    stopped = true;
+    const t = Math.max(atSec ?? ctx.currentTime, ctx.currentTime);
+    env.gain.cancelScheduledValues(t);
+    env.gain.setValueAtTime(env.gain.value, t);
+    env.gain.linearRampToValueAtTime(0, t + 0.08);
+    osc.stop(t + 0.1);
+  };
 }

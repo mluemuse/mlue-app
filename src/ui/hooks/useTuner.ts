@@ -6,6 +6,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { MicError, MicHandle, startMic } from '../../audio/mic';
 import {
   BowSteadiness,
+  centsBetween,
+  foldCents,
+  SpelledNote,
   hzToNearestMidi,
   INSTRUMENT_RANGES,
   Instrument,
@@ -21,6 +24,14 @@ export interface TunerReading {
   octave: number;
   cents: number;
   freqHz: number;
+  /** True when cents are measured against a practice target rather than the nearest note. */
+  isTarget: boolean;
+}
+
+/** What the player should be playing right now (from the practice player), or null for free tuning. */
+export interface TunerTarget {
+  targetHz: number;
+  label: SpelledNote;
 }
 
 const HOLD_MS = 600; // keep the last note on screen briefly after the sound stops
@@ -42,6 +53,7 @@ export function useTuner(instrument: Instrument, referenceAHz: number) {
   const lastUi = useRef(0);
   const lastHeard = useRef(0);
   const pending = useRef<TunerReading | null>(null);
+  const target = useRef<TunerTarget | null>(null);
 
   // A new instrument means a new search range.
   useEffect(() => {
@@ -62,9 +74,15 @@ export function useTuner(instrument: Instrument, referenceAHz: number) {
     levels.current.push({ atSec: now / 1000, levelDb: r.levelDb });
     while (levels.current.length && levels.current[0].atSec < now / 1000 - HISTORY_SEC) levels.current.shift();
     if (r.freqHz) {
-      const { midi, cents } = hzToNearestMidi(r.freqHz, settings.current.referenceAHz);
-      const spelled = spellChromatic(midi);
-      pending.current = { noteName: spelled.noteName, octave: spelled.octave, cents, freqHz: r.freqHz };
+      const t = target.current;
+      if (t) {
+        const cents = foldCents(centsBetween(r.freqHz, t.targetHz));
+        pending.current = { noteName: t.label.noteName, octave: t.label.octave, cents, freqHz: r.freqHz, isTarget: true };
+      } else {
+        const { midi, cents } = hzToNearestMidi(r.freqHz, settings.current.referenceAHz);
+        const spelled = spellChromatic(midi);
+        pending.current = { noteName: spelled.noteName, octave: spelled.octave, cents, freqHz: r.freqHz, isTarget: false };
+      }
       lastHeard.current = now;
     }
     if (now - lastUi.current >= UI_INTERVAL_MS) {
@@ -77,18 +95,38 @@ export function useTuner(instrument: Instrument, referenceAHz: number) {
     }
   }, []);
 
+  // Bumped by stop/unmount so a start that finishes late knows it is no longer wanted.
+  const generation = useRef(0);
+  const starting = useRef<Promise<void> | null>(null);
+
   const start = useCallback(async () => {
     if (mic.current) return;
-    try {
-      setError(null);
-      mic.current = await startMic(handleChunk);
-      setIsListening(true);
-    } catch (e) {
-      setError(e instanceof MicError && e.code === 'mic-permission-denied' ? 'Allow the microphone in Settings to use the tuner.' : String(e));
-    }
+    if (starting.current) return starting.current;
+    const id = ++generation.current;
+    const run = (async () => {
+      try {
+        setError(null);
+        const handle = await startMic(handleChunk);
+        if (generation.current !== id) {
+          await handle.stop(); // stopped while the mic was opening
+          return;
+        }
+        mic.current = handle;
+        setIsListening(true);
+      } catch (e) {
+        if (generation.current !== id) return;
+        setError(e instanceof MicError && e.code === 'mic-permission-denied' ? 'Allow the microphone in Settings to use the tuner.' : String(e));
+      } finally {
+        if (generation.current === id) starting.current = null;
+      }
+    })();
+    starting.current = run;
+    return run;
   }, [handleChunk]);
 
   const stop = useCallback(async () => {
+    generation.current++;
+    starting.current = null;
     const m = mic.current;
     mic.current = null;
     setIsListening(false);
@@ -96,7 +134,18 @@ export function useTuner(instrument: Instrument, referenceAHz: number) {
     await m?.stop();
   }, []);
 
-  useEffect(() => () => void mic.current?.stop(), []);
+  useEffect(
+    () => () => {
+      generation.current++;
+      void mic.current?.stop();
+    },
+    [],
+  );
 
-  return { isListening, isSounding, reading, steadiness, error, levels, frame, start, stop };
+  /** Point the tuner at the note the player should be playing (null = free chromatic tuner). */
+  const setTarget = useCallback((next: TunerTarget | null) => {
+    target.current = next;
+  }, []);
+
+  return { isListening, isSounding, reading, steadiness, error, levels, frame, start, stop, setTarget };
 }

@@ -1,92 +1,69 @@
-import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { MetronomeHandle, startMetronome } from '../../audio/metronome';
 import { color, type } from '../theme/tokens';
 import { Card } from './Card';
 import { Chip } from './Chip';
 import { RoundButton } from './RoundButton';
+import { TempoKnob } from './TempoKnob';
 
-const TEMPO_NAMES: [number, string][] = [
-  [40, 'Grave'], [60, 'Largo'], [66, 'Larghetto'], [76, 'Adagio'], [108, 'Andante'],
-  [120, 'Moderato'], [156, 'Allegro'], [176, 'Vivace'], [200, 'Presto'], [999, 'Prestissimo'],
+export const TEMPO_MARKS: { name: string; bpm: number; below: number }[] = [
+  { name: 'Grave', bpm: 35, below: 40 },
+  { name: 'Largo', bpm: 50, below: 60 },
+  { name: 'Larghetto', bpm: 63, below: 66 },
+  { name: 'Adagio', bpm: 70, below: 76 },
+  { name: 'Andante', bpm: 92, below: 108 },
+  { name: 'Moderato', bpm: 114, below: 120 },
+  { name: 'Allegro', bpm: 132, below: 156 },
+  { name: 'Vivace', bpm: 166, below: 176 },
+  { name: 'Presto', bpm: 184, below: 200 },
+  { name: 'Prestissimo', bpm: 210, below: 9999 },
 ];
-export const tempoName = (bpm: number) => TEMPO_NAMES.find(([max]) => bpm < max)![1];
+export const tempoName = (bpm: number) => TEMPO_MARKS.find((t) => bpm < t.below)!.name;
 
-/** Metronome card (knob comes in the Practice Mode step). */
-export function MetronomeCard() {
-  const [bpm, setBpm] = useState(120);
-  const [beatsPerBar, setBeatsPerBar] = useState(4);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [beat, setBeat] = useState(-1);
-  const [error, setError] = useState<string | null>(null);
-  const metronome = useRef<MetronomeHandle | null>(null);
-  const taps = useRef<number[]>([]);
+interface MetronomeCardProps {
+  bpm: number;
+  onBpmChange: (bpm: number) => void;
+  timeSignature: string;
+  subdivisionLabel: string;
+  beatsPerBar: number;
+  beat: number;
+  isPlaying: boolean;
+  onTempoPress: () => void;
+  onTimeSignaturePress: () => void;
+  onSubdivisionPress: () => void;
+  onTapPress: () => void;
+  onPlayPress: () => void;
+}
 
-  useEffect(() => () => metronome.current?.stop(), []);
-  useEffect(() => metronome.current?.setBpm(bpm), [bpm]);
-
-  const changeBpm = (next: number) => setBpm(Math.min(300, Math.max(20, Math.round(next))));
-
-  const handlePlayPress = async () => {
-    try {
-      setError(null);
-      if (metronome.current) {
-        metronome.current.stop();
-        metronome.current = null;
-        setIsPlaying(false);
-        setBeat(-1);
-        return;
-      }
-      metronome.current = await startMetronome({ bpm, beatsPerBar, subdivision: 1, onBeat: setBeat });
-      setIsPlaying(true);
-    } catch (e) {
-      setError(String(e));
-    }
-  };
-
-  const handleTapPress = () => {
-    const now = Date.now();
-    taps.current = [...taps.current.filter((t) => now - t < 2500), now];
-    const n = Math.min(taps.current.length, 5);
-    if (n > 1) {
-      const recent = taps.current.slice(-n);
-      changeBpm(60000 / ((recent[n - 1] - recent[0]) / (n - 1)));
-    }
-  };
-
+/** Metronome card from Figma Page 4: serif BPM, rotary knob, time signature, subdivision, TAP, Play. */
+export function MetronomeCard(p: MetronomeCardProps) {
   return (
-    <Card title="Metronome" right={<Chip label={tempoName(bpm)} testID="metronome-tempo-name" />} testID="metronome-card">
+    <Card title="Metronome" right={<Chip label={tempoName(p.bpm)} onPress={p.onTempoPress} testID="metronome-tempo-chip" />} testID="metronome-card">
       <View style={styles.bpmRow}>
-        <Text style={[type.numberXL, { color: color.text.display }]} testID="metronome-bpm-value">{bpm}</Text>
-        <Text style={[type.unit, { color: color.text.ink }]}>BPM</Text>
+        <View style={styles.bpm}>
+          <Text style={[type.numberXL, { color: color.text.display }]} testID="metronome-bpm-value">{p.bpm}</Text>
+          <Text style={[type.unit, { color: color.text.ink }]}>BPM</Text>
+        </View>
+        <TempoKnob bpm={p.bpm} onChange={p.onBpmChange} size={88} testID="metronome-knob" />
       </View>
-      <View style={styles.row}>
-        <Chip label="−10" onPress={() => changeBpm(bpm - 10)} testID="metronome-bpm-down10" />
-        <Chip label="−1" onPress={() => changeBpm(bpm - 1)} testID="metronome-bpm-down" />
-        <Chip label="+1" onPress={() => changeBpm(bpm + 1)} testID="metronome-bpm-up" />
-        <Chip label="+10" onPress={() => changeBpm(bpm + 10)} testID="metronome-bpm-up10" />
-      </View>
-      <View style={[styles.row, { marginTop: 14, alignItems: 'center', flexWrap: 'nowrap' }]}>
-        {[2, 3, 4].map((n) => (
-          <Chip key={n} label={`${n}/4`} isSelected={beatsPerBar === n} onPress={() => !isPlaying && setBeatsPerBar(n)} testID={`metronome-time-signature-${n}`} />
-        ))}
-        <View style={{ flex: 1 }} />
-        <RoundButton kind="tap" onPress={handleTapPress} testID="metronome-tap-button" />
-        <RoundButton kind={isPlaying ? 'stop' : 'play'} onPress={handlePlayPress} testID="metronome-play-button" />
+      <View style={styles.controls}>
+        <View style={{ flex: 1 }}><Chip label={p.timeSignature} onPress={p.onTimeSignaturePress} testID="metronome-time-signature-chip" /></View>
+        <View style={{ flex: 1 }}><Chip label={p.subdivisionLabel} onPress={p.onSubdivisionPress} testID="metronome-subdivision-chip" /></View>
+        <RoundButton kind="tap" onPress={p.onTapPress} testID="metronome-tap-button" />
+        <RoundButton kind={p.isPlaying ? 'stop' : 'play'} onPress={p.onPlayPress} testID="metronome-play-button" />
       </View>
       <View style={styles.dots} testID="metronome-beat-dots">
-        {Array.from({ length: beatsPerBar }, (_, i) => (
-          <View key={i} style={[styles.dot, beat === i && { backgroundColor: i === 0 ? color.status.sharp : color.brand[500] }]} />
+        {Array.from({ length: p.beatsPerBar }, (_, i) => (
+          <View key={i} style={[styles.dot, p.isPlaying && p.beat === i && { backgroundColor: i === 0 ? color.status.sharp : color.brand[500] }]} />
         ))}
       </View>
-      {error && <Text style={[type.label, { color: color.status.sharp }]} testID="metronome-error">{error}</Text>}
     </Card>
   );
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  bpmRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6, marginVertical: 6 },
+  bpmRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
+  bpm: { flexDirection: 'row', alignItems: 'baseline', gap: 4, flexShrink: 1, marginRight: 8 },
+  controls: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 14 },
   dots: { flexDirection: 'row', gap: 8, marginTop: 14 },
   dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: color.brand[200] },
 });

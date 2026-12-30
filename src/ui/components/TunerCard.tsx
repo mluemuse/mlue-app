@@ -1,5 +1,5 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { BowSteadiness, LevelSample } from '../../core';
+import { BowSteadiness, LevelSample, SpelledNote } from '../../core';
 import { color, type } from '../theme/tokens';
 import { BowWave } from './BowWave';
 import { Card } from './Card';
@@ -16,27 +16,30 @@ interface TunerCardProps {
   frame: number;
   toleranceCents: number;
   error: string | null;
+  /** Note the player should play now (practice run), shown even before sound arrives. */
+  targetLabel?: SpelledNote | null;
   onStart: () => void;
 }
 
 const STEADY_LABEL: Record<BowSteadiness, string> = { steady: 'steady', uneven: 'a little uneven', unsteady: 'unsteady' };
 
-export function TunerCard({ isListening, isSounding, reading, steadiness, levels, frame, toleranceCents, error, onStart }: TunerCardProps) {
+export function TunerCard({ isListening, isSounding, reading, steadiness, levels, frame, toleranceCents, error, targetLabel, onStart }: TunerCardProps) {
   const cents = isSounding && reading ? reading.cents : null;
   const inTune = cents != null && Math.abs(cents) <= toleranceCents;
-  const accidental = reading?.noteName.slice(1) ?? '';
+  const shown: SpelledNote | null = targetLabel ?? (reading ? { noteName: reading.noteName, octave: reading.octave } : null);
+  const accidental = shown?.noteName.slice(1) ?? '';
   return (
     <Card title="Tuner" testID="practice-tuner-card">
       <Pressable onPress={onStart} disabled={isListening} testID="practice-tuner-start" accessibilityRole="button" accessibilityLabel={isListening ? 'Tuner listening' : 'Start the microphone'}>
         <View style={styles.row}>
           <View style={styles.noteBox}>
-            <Text style={[type.noteHero, styles.note, !reading && styles.idle]} testID="practice-tuner-note">
-              {reading ? reading.noteName[0] : 'A'}
+            <Text style={[type.noteHero, styles.note, !shown && styles.idle]} testID="practice-tuner-note">
+              {shown ? shown.noteName[0] : 'A'}
             </Text>
-            {reading && (
+            {shown && (
               <View style={styles.noteSide}>
-                <Text style={[type.unit, styles.note]}>{accidental === '#' ? '♯' : accidental === 'b' ? '♭' : ' '}</Text>
-                <Text style={[type.label, { color: color.text.muted }]}>{reading.octave}</Text>
+                <Text style={[type.unit, styles.note]}>{accidental === '#' ? '♯' : accidental === 'b' ? '♭' : accidental === '##' ? '𝄪' : accidental === 'bb' ? '𝄫' : ' '}</Text>
+                <Text style={[type.label, { color: color.text.muted }]}>{shown.octave}</Text>
               </View>
             )}
           </View>
